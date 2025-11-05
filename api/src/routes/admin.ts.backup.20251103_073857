@@ -1,0 +1,539 @@
+import { Router } from 'express';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import { PrismaClient } from '@prisma/client';
+import { authenticateAdmin, requireSuperAdmin } from '../middlewares/adminAuth';
+
+const router = Router();
+const prisma = new PrismaClient();
+
+const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key-change-in-production';
+const JWT_ADMIN_SECRET = process.env.JWT_ADMIN_SECRET || 'admin-secret-key-change-in-production';
+
+// ==========================================
+// AUTHENTIFICATION ADMIN
+// ==========================================
+
+/**
+ * POST /api/admin/login
+ * Connexion administrateur
+ */
+router.post('/login', async (req, res) => {
+  try {
+    const { email, password, username } = req.body;
+
+    if ((!email && !username) || !password) {
+      return res.status(400).json({
+        error: 'Email/Username et mot de passe requis',
+      });
+    }
+
+    // Rechercher l'admin par email ou username
+    const admin = await prisma.admin.findFirst({
+      where: {
+        OR: [
+          { email: email || '' },
+          { username: username || '' },
+        ],
+      },
+    });
+
+    if (!admin) {
+      return res.status(401).json({
+        error: 'Identifiants invalides',
+      });
+    }
+
+    // Vérifier si le compte est actif
+    if (!admin.isActive) {
+      return res.status(403).json({
+        error: 'Compte administrateur désactivé',
+      });
+    }
+
+    // Vérifier le mot de passe
+    const isPasswordValid = await bcrypt.compare(password, admin.passwordHash);
+    if (!isPasswordValid) {
+      return res.status(401).json({
+        error: 'Identifiants invalides',
+      });
+    }
+
+    // Mettre à jour lastLogin
+    await prisma.admin.update({
+      where: { id: admin.id },
+      data: { lastLogin: new Date() },
+    });
+
+    // Générer le token JWT
+    const token = jwt.sign(
+      {
+        adminId: admin.id,
+        email: admin.email,
+        username: admin.username,
+        role: admin.role,
+        type: 'admin',
+      },
+      JWT_ADMIN_SECRET,
+      { expiresIn: '24h' }
+    );
+
+    res.json({
+      message: 'Connexion réussie',
+      admin: {
+        id: admin.id,
+        email: admin.email,
+        username: admin.username,
+        role: admin.role,
+        permissions: admin.permissions,
+        lastLogin: admin.lastLogin,
+      },
+      token,
+    });
+  } catch (error: any) {
+    console.error('Admin login error:', error);
+    return res.status(500).json({
+      error: 'Erreur lors de la connexion',
+      details: error.message,
+    });
+  }
+});
+
+/**
+ * GET /api/admin/me
+ * Informations sur l'admin connecté
+ */
+router.get('/me', authenticateAdmin, async (req, res) => {
+  try {
+    const admin = await prisma.admin.findUnique({
+      where: { id: (req as any).admin.id },
+      select: {
+        id: true,
+        email: true,
+        username: true,
+        role: true,
+        permissions: true,
+        isActive: true,
+        lastLogin: true,
+        createdAt: true,
+      },
+    });
+
+    if (!admin) {
+      return res.status(404).json({ error: 'Administrateur non trouvé' });
+    }
+
+    res.json({ admin });
+  } catch (error: any) {
+    return res.status(500).json({
+      error: 'Erreur lors de la récupération des informations',
+      details: error.message,
+    });
+  }
+});
+
+/**
+ * PUT /api/admin/password
+ * Changer le mot de passe admin
+ */
+router.put('/password', authenticateAdmin, async (req, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body;
+    const adminId = (req as any).admin.id;
+
+    if (!currentPassword || !newPassword) {
+      return res.status(400).json({
+        error: 'Mot de passe actuel et nouveau requis',
+      });
+    }
+
+    if (newPassword.length < 8) {
+      return res.status(400).json({
+        error: 'Le nouveau mot de passe doit contenir au moins 8 caractères',
+      });
+    }
+
+    // Récupérer l'admin
+    const admin = await prisma.admin.findUnique({
+      where: { id: adminId },
+    });
+
+    if (!admin) {
+      return res.status(404).json({ error: 'Administrateur non trouvé' });
+    }
+
+    // Vérifier l'ancien mot de passe
+    const isValid = await bcrypt.compare(currentPassword, admin.passwordHash);
+    if (!isValid) {
+      return res.status(401).json({ error: 'Mot de passe actuel incorrect' });
+    }
+
+    // Hasher le nouveau mot de passe
+    const newPasswordHash = await bcrypt.hash(newPassword, 10);
+
+    // Mettre à jour
+    await prisma.admin.update({
+      where: { id: adminId },
+      data: { passwordHash: newPasswordHash },
+    });
+
+    res.json({ message: 'Mot de passe modifié avec succès' });
+  } catch (error: any) {
+    return res.status(500).json({
+      error: 'Erreur lors du changement de mot de passe',
+      details: error.message,
+    });
+  }
+});
+
+// ==========================================
+// GESTION DES UTILISATEURS
+// ==========================================
+
+/**
+ * GET /api/admin/users
+ * Liste tous les utilisateurs
+ */
+router.get('/users', authenticateAdmin, async (req, res) => {
+  try {
+    const { page = '1', limit = '50', search = '' } = req.query;
+    const skip = (parseInt(page as string) - 1) * parseInt(limit as string);
+
+    const where = search
+      ? {
+          email: {
+            contains: search as string,
+            mode: 'insensitive' as const,
+          },
+        }
+      : {};
+
+    const [users, total] = await Promise.all([
+      prisma.user.findMany({
+        where,
+        skip,
+        take: parseInt(limit as string),
+        include: {
+          _count: {
+            select: {
+              apiKeys: true,
+              usageEvents: true,
+              subscriptions: true,
+            },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+      prisma.user.count({ where }),
+    ]);
+
+    res.json({
+      users,
+      pagination: {
+        total,
+        page: parseInt(page as string),
+        limit: parseInt(limit as string),
+        totalPages: Math.ceil(total / parseInt(limit as string)),
+      },
+    });
+  } catch (error: any) {
+    return res.status(500).json({
+      error: 'Erreur lors de la récupération des utilisateurs',
+      details: error.message,
+    });
+  }
+});
+
+/**
+ * GET /api/admin/users/:id
+ * Détails complets d'un utilisateur
+ */
+router.get('/users/:id', authenticateAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const user = await prisma.user.findUnique({
+      where: { id },
+      include: {
+        apiKeys: {
+          select: {
+            id: true,
+            label: true,
+            isActive: true,
+            createdAt: true,
+          },
+        },
+        subscriptions: {
+          include: {
+            plan: true,
+          },
+        },
+        usageEvents: {
+          take: 100,
+          orderBy: { createdAt: 'desc' },
+        },
+      },
+    });
+
+    if (!user) {
+      return res.status(404).json({ error: 'Utilisateur non trouvé' });
+    }
+
+    res.json({ user });
+  } catch (error: any) {
+    return res.status(500).json({
+      error: 'Erreur lors de la récupération de l\'utilisateur',
+      details: error.message,
+    });
+  }
+});
+
+/**
+ * DELETE /api/admin/users/:id
+ * Supprimer un utilisateur (superadmin uniquement)
+ */
+router.delete('/users/:id', authenticateAdmin, requireSuperAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    // Vérifier que l'utilisateur existe
+    const user = await prisma.user.findUnique({
+      where: { id },
+    });
+
+    if (!user) {
+      return res.status(404).json({ error: 'Utilisateur non trouvé' });
+    }
+
+    // Supprimer (cascade: apiKeys, subscriptions, usageEvents)
+    await prisma.user.delete({
+      where: { id },
+    });
+
+    res.json({
+      message: 'Utilisateur supprimé avec succès',
+      deletedUser: {
+        id: user.id,
+        email: user.email,
+      },
+    });
+  } catch (error: any) {
+    return res.status(500).json({
+      error: 'Erreur lors de la suppression',
+      details: error.message,
+    });
+  }
+});
+
+// ==========================================
+// GESTION DES API KEYS
+// ==========================================
+
+/**
+ * GET /api/admin/api-keys
+ * Liste toutes les clés API
+ */
+router.get('/api-keys', authenticateAdmin, async (req, res) => {
+  try {
+    const { userId } = req.query;
+
+    const where = userId ? { userId: userId as string } : {};
+
+    const apiKeys = await prisma.apiKey.findMany({
+      where,
+      include: {
+        user: {
+          select: {
+            id: true,
+            email: true,
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    res.json({ apiKeys });
+  } catch (error: any) {
+    return res.status(500).json({
+      error: 'Erreur lors de la récupération des clés API',
+      details: error.message,
+    });
+  }
+});
+
+/**
+ * PUT /api/admin/api-keys/:id/revoke
+ * Révoquer une clé API
+ */
+router.put('/api-keys/:id/revoke', authenticateAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const apiKey = await prisma.apiKey.update({
+      where: { id },
+      data: { isActive: false },
+      include: {
+        user: {
+          select: { email: true },
+        },
+      },
+    });
+
+    res.json({
+      message: 'Clé API révoquée',
+      apiKey,
+    });
+  } catch (error: any) {
+    return res.status(500).json({
+      error: 'Erreur lors de la révocation',
+      details: error.message,
+    });
+  }
+});
+
+// ==========================================
+// STATISTIQUES GLOBALES
+// ==========================================
+
+/**
+ * GET /api/admin/stats
+ * Statistiques globales de la plateforme
+ */
+router.get('/stats', authenticateAdmin, async (req, res) => {
+  try {
+    const [
+      totalUsers,
+      totalApiKeys,
+      activeApiKeys,
+      totalUsage,
+      activeSubscriptions,
+      totalRevenue,
+    ] = await Promise.all([
+      prisma.user.count(),
+      prisma.apiKey.count(),
+      prisma.apiKey.count({ where: { isActive: true } }),
+      prisma.usageEvent.count(),
+      prisma.subscription.count({ where: { status: 'active' } }),
+      prisma.subscription.findMany({
+        where: { status: 'active' },
+        include: { plan: true },
+      }),
+    ]);
+
+    // Calculer le revenu mensuel
+    const monthlyRevenue = totalRevenue.reduce((sum, sub) => {
+      return sum + sub.plan.monthlyPrice;
+    }, 0);
+
+    // Usage par type
+    const usageByType = await prisma.usageEvent.groupBy({
+      by: ['type'],
+      _count: { id: true },
+      _sum: { seconds: true },
+    });
+
+    res.json({
+      stats: {
+        users: {
+          total: totalUsers,
+        },
+        apiKeys: {
+          total: totalApiKeys,
+          active: activeApiKeys,
+          revoked: totalApiKeys - activeApiKeys,
+        },
+        usage: {
+          total: totalUsage,
+          byType: usageByType,
+        },
+        subscriptions: {
+          active: activeSubscriptions,
+        },
+        revenue: {
+          monthly: monthlyRevenue,
+          currency: 'cents',
+        },
+      },
+    });
+  } catch (error: any) {
+    return res.status(500).json({
+      error: 'Erreur lors de la récupération des statistiques',
+      details: error.message,
+    });
+  }
+});
+
+// ==========================================
+// GESTION DES PLANS
+// ==========================================
+
+/**
+ * POST /api/admin/plans
+ * Créer un nouveau plan (superadmin uniquement)
+ */
+router.post('/plans', authenticateAdmin, requireSuperAdmin, async (req, res) => {
+  try {
+    const { name, description, monthlyPrice, reqQuota, secQuota } = req.body;
+
+    if (!name || monthlyPrice === undefined || !reqQuota || !secQuota) {
+      return res.status(400).json({
+        error: 'Nom, prix, quota requêtes et quota secondes requis',
+      });
+    }
+
+    const plan = await prisma.plan.create({
+      data: {
+        name,
+        description,
+        monthlyPrice: parseInt(monthlyPrice),
+        reqQuota: parseInt(reqQuota),
+        secQuota: parseInt(secQuota),
+      },
+    });
+
+    return res.status(201).json({
+      message: 'Plan créé avec succès',
+      plan,
+    });
+  } catch (error: any) {
+    return res.status(500).json({
+      error: 'Erreur lors de la création du plan',
+      details: error.message,
+    });
+  }
+});
+
+/**
+ * PUT /api/admin/plans/:id
+ * Modifier un plan (superadmin uniquement)
+ */
+router.put('/plans/:id', authenticateAdmin, requireSuperAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { name, description, monthlyPrice, reqQuota, secQuota, isActive } = req.body;
+
+    const plan = await prisma.plan.update({
+      where: { id },
+      data: {
+        ...(name && { name }),
+        ...(description !== undefined && { description }),
+        ...(monthlyPrice !== undefined && { monthlyPrice: parseInt(monthlyPrice) }),
+        ...(reqQuota !== undefined && { reqQuota: parseInt(reqQuota) }),
+        ...(secQuota !== undefined && { secQuota: parseInt(secQuota) }),
+        ...(isActive !== undefined && { isActive }),
+      },
+    });
+
+    res.json({
+      message: 'Plan modifié avec succès',
+      plan,
+    });
+  } catch (error: any) {
+    return res.status(500).json({
+      error: 'Erreur lors de la modification du plan',
+      details: error.message,
+    });
+  }
+});
+
+export default router;

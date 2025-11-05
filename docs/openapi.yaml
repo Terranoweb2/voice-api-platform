@@ -1,0 +1,298 @@
+openapi: 3.0.3
+info:
+  title: Voice API Platform
+  description: API vocale avec STT (Speech-to-Text) et TTS (Text-to-Speech)
+  version: 1.0.0
+  contact:
+    email: support@yourdomain.com
+
+servers:
+  - url: https://api.yourdomain.com
+    description: Production server
+
+security:
+  - ApiKeyAuth: []
+
+paths:
+  /v1/health:
+    get:
+      summary: Health check
+      security: []
+      responses:
+        '200':
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: healthy
+                  timestamp:
+                    type: string
+                    format: date-time
+
+  /v1/stt:
+    post:
+      summary: Speech-to-Text (transcription audio)
+      description: Convertit un fichier audio en texte
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+                - audio
+              properties:
+                audio:
+                  type: string
+                  format: binary
+                  description: Fichier audio (WAV recommandé, max 20MB)
+      responses:
+        '200':
+          description: Transcription réussie
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  text:
+                    type: string
+                    example: "Bonjour, ceci est un test de transcription."
+        '400':
+          description: Fichier audio manquant ou invalide
+        '401':
+          description: Clé API manquante ou invalide
+        '429':
+          description: Quota ou rate limit dépassé
+
+  /v1/tts:
+    post:
+      summary: Text-to-Speech (synthèse vocale)
+      description: Génère un fichier audio à partir de texte
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - text
+              properties:
+                text:
+                  type: string
+                  minLength: 1
+                  maxLength: 5000
+                  example: "Bonjour, je parle depuis votre API."
+                voice:
+                  type: string
+                  default: fr_FR-siwis-medium
+                  example: fr_FR-siwis-medium
+      responses:
+        '200':
+          description: Audio généré avec succès
+          headers:
+            X-Audio-Duration:
+              description: Durée de l'audio en secondes
+              schema:
+                type: number
+                example: 3.5
+          content:
+            audio/wav:
+              schema:
+                type: string
+                format: binary
+        '400':
+          description: Texte invalide
+        '401':
+          description: Clé API manquante ou invalide
+        '429':
+          description: Quota ou rate limit dépassé
+
+  /api/auth/signup:
+    post:
+      summary: Créer un compte utilisateur
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - email
+                - password
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+                  minLength: 8
+      responses:
+        '200':
+          description: Compte créé avec succès
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token:
+                    type: string
+                  user:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      email:
+                        type: string
+
+  /api/auth/login:
+    post:
+      summary: Connexion utilisateur
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - email
+                - password
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+      responses:
+        '200':
+          description: Connexion réussie
+        '401':
+          description: Identifiants invalides
+
+  /api/keys:
+    get:
+      summary: Lister mes clés API
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Liste des clés API
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  keys:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        label:
+                          type: string
+                        isActive:
+                          type: boolean
+                        createdAt:
+                          type: string
+                          format: date-time
+
+    post:
+      summary: Créer une nouvelle clé API
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - label
+              properties:
+                label:
+                  type: string
+                  example: "Production Key"
+      responses:
+        '200':
+          description: Clé API créée
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  key:
+                    type: string
+                    example: "vapi_XXXXXXXXXXXXXXXXXXXXXXXX"
+                  id:
+                    type: string
+
+  /api/usage:
+    get:
+      summary: Statistiques d'usage
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Statistiques d'usage de la période actuelle
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  usage:
+                    type: object
+                  quota:
+                    type: object
+                  period:
+                    type: object
+
+  /api/plans:
+    get:
+      summary: Liste des plans d'abonnement
+      security: []
+      responses:
+        '200':
+          description: Liste des plans disponibles
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  plans:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: string
+                        monthlyPrice:
+                          type: integer
+                          description: Prix en centimes
+                        reqQuota:
+                          type: integer
+                        secQuota:
+                          type: integer
+
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: x-api-key
+      description: Clé API au format vapi_XXXX
+
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Token JWT pour authentification utilisateur

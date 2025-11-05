@@ -1,0 +1,184 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: voiceapi-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: voiceapi
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-voiceapi_password}
+      POSTGRES_DB: voiceapi
+    volumes:
+    - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pg_isready -U voiceapi
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+    - voiceapi-network
+
+  redis:
+    image: redis:7-alpine
+    container_name: voiceapi-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+    - redis_data:/data
+    healthcheck:
+      test:
+      - CMD
+      - redis-cli
+      - ping
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+    - voiceapi-network
+
+  whisper:
+    image: fedirz/faster-whisper-server:latest-cpu
+    container_name: voiceapi-whisper
+    restart: unless-stopped
+    environment:
+      MODEL_SIZE: ${WHISPER_MODEL_SIZE:-small}
+      COMPUTE_TYPE: int8
+      LANGUAGE: ${WHISPER_LANGUAGE:-fr}
+      BEAM_SIZE: 1
+      VAD_FILTER: 'true'
+      VAD_THRESHOLD: 0.5
+      CHUNK_LENGTH: 15
+    volumes:
+    - whisper_models:/root/.cache/huggingface
+    networks:
+    - voiceapi-network
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 4G
+
+  # Coqui TTS - Remplace Piper pour des voix plus naturelles
+  coqui:
+    build:
+      context: ./coqui
+      dockerfile: Dockerfile
+    container_name: voiceapi-coqui
+    restart: unless-stopped
+    environment:
+      FLASK_ENV: production
+      COQUI_TOS_AGREED: "1"
+      MODEL_CACHE_DIR: /root/.local/share/tts
+    volumes:
+    - coqui_models:/root/.local/share/tts
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - python -c "import requests; requests.get('http://localhost:5002/health')"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    networks:
+    - voiceapi-network
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 4G
+
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    container_name: voiceapi-backend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      DATABASE_URL: ${DATABASE_URL}
+      REDIS_URL: ${REDIS_URL}
+      PORT: ${PORT:-4000}
+      WHISPER_URL: ${WHISPER_URL:-http://whisper:8000}
+      COQUI_URL: ${COQUI_URL:-http://coqui:5002}
+      JWT_SECRET: ${JWT_SECRET}
+      API_KEY_SALT: ${API_KEY_SALT}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET}
+      PAYSTACK_SECRET_KEY: ${PAYSTACK_SECRET_KEY}
+      PAYSTACK_WEBHOOK_SECRET: ${PAYSTACK_WEBHOOK_SECRET}
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN}
+      CORS_ORIGINS: ${CORS_ORIGINS}
+      RATE_LIMIT_PER_HOUR: ${RATE_LIMIT_PER_HOUR:-600}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-20}
+    depends_on:
+    - postgres
+    - redis
+    - whisper
+    - coqui
+    healthcheck:
+      test:
+      - CMD
+      - curl
+      - -f
+      - http://localhost:4000/v1/health
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    networks:
+    - voiceapi-network
+    volumes:
+    - ./api/logs:/app/logs
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: voiceapi-frontend
+    restart: unless-stopped
+    environment:
+      VITE_API_URL: ${API_BASE_URL:-https://api.yourdomain.com}
+      VITE_STRIPE_PUBLISHABLE_KEY: ${STRIPE_PUBLISHABLE_KEY}
+      VITE_PAYSTACK_PUBLIC_KEY: ${PAYSTACK_PUBLIC_KEY}
+    networks:
+    - voiceapi-network
+
+  nginx:
+    image: nginx:alpine
+    container_name: voiceapi-nginx
+    restart: unless-stopped
+    ports:
+    - 80:80
+    - 443:443
+    volumes:
+    - /etc/letsencrypt:/etc/letsencrypt:ro
+    - ./infra/nginx/nginx-ssl.conf:/etc/nginx/nginx.conf:ro
+    - ./infra/certbot/www:/var/www/certbot:ro
+    - nginx_logs:/var/log/nginx
+    depends_on:
+    - api
+    - frontend
+    networks:
+    - voiceapi-network
+
+  certbot:
+    image: certbot/certbot:latest
+    container_name: voiceapi-certbot
+    volumes:
+    - ./infra/certbot/conf:/etc/letsencrypt
+    - ./infra/certbot/www:/var/www/certbot
+    entrypoint: /bin/sh -c 'trap exit TERM; while :; do certbot renew; sleep 12h & wait $${!}; done;'
+    networks:
+    - voiceapi-network
+
+networks:
+  voiceapi-network:
+    driver: bridge
+
+volumes:
+  postgres_data: null
+  redis_data: null
+  whisper_models: null
+  coqui_models: null
+  nginx_logs: null

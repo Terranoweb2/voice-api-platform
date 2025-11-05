@@ -1,0 +1,133 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  apiKeys       ApiKey[]
+  subscriptions Subscription[]
+  usageEvents   UsageEvent[]
+
+  @@index([email])
+}
+
+model Admin {
+  id           String      @id @default(uuid())
+  username     String      @unique
+  email        String      @unique
+  passwordHash String
+  role         AdminRole   @default(superadmin)
+  permissions  Json?       // permissions granulaires optionnelles
+  isActive     Boolean     @default(true)
+  lastLogin    DateTime?
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  @@index([email])
+  @@index([username])
+  @@index([role])
+}
+
+model Plan {
+  id           String   @id @default(uuid())
+  name         String   @unique
+  description  String?
+  monthlyPrice Int // en centimes
+  reqQuota     Int // nombre de requêtes par mois
+  secQuota     Int // nombre de secondes audio par mois
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  subscriptions Subscription[]
+
+  @@index([name])
+}
+
+model Subscription {
+  id                String             @id @default(uuid())
+  userId            String
+  planId            String
+  status            SubscriptionStatus @default(active)
+  provider          PaymentProvider
+  providerSubId     String? // ID abonnement Stripe/Paystack
+  currentPeriodStart DateTime
+  currentPeriodEnd   DateTime
+  cancelAtPeriodEnd Boolean           @default(false)
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plan Plan @relation(fields: [planId], references: [id])
+
+  @@index([userId])
+  @@index([status])
+  @@index([providerSubId])
+}
+
+model ApiKey {
+  id        String   @id @default(uuid())
+  userId    String
+  keyHash   String   @unique
+  label     String
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([keyHash])
+}
+
+model UsageEvent {
+  id         String    @id @default(uuid())
+  userId     String
+  type       UsageType
+  seconds    Float // durée audio en secondes
+  tokens     Int? // nombre de tokens (optionnel)
+  costMicros Int? // coût en micro-unités (optionnel)
+  metadata   Json? // données supplémentaires (voice, model, etc.)
+  createdAt  DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([type])
+  @@index([createdAt])
+}
+
+enum AdminRole {
+  superadmin
+  admin
+  moderator
+  support
+}
+
+enum SubscriptionStatus {
+  active
+  past_due
+  canceled
+  incomplete
+  trialing
+}
+
+enum PaymentProvider {
+  stripe
+  paystack
+}
+
+enum UsageType {
+  stt
+  tts
+}

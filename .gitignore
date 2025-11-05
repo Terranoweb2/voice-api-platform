@@ -1,0 +1,102 @@
+# Dependencies
+node_modules/
+*/node_modules/
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+*.env
+
+# API Keys (security)
+**/api_keys/
+**/*_key.txt
+
+# Build outputs
+dist/
+build/
+*.js.map
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+lerna-debug.log*
+
+# Runtime data
+pids/
+*.pid
+*.seed
+*.pid.lock
+
+# Docker
+.dockerignore
+
+# User uploads
+uploads/*
+!uploads/.gitkeep
+cloned_voices/*
+!cloned_voices/.gitkeep
+
+# Audio files (large)
+*.wav
+*.mp3
+*.flac
+*.ogg
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+.venv
+
+# SSL certificates
+*.pem
+*.key
+*.crt
+!fullchain.pem
+!privkey.pem
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+
+# Coverage
+coverage/
+.nyc_output/
+
+# Cache
+.cache/
+.parcel-cache/
+
+# Models (large AI models)
+*.pt
+*.onnx
+*.h5
+*.pb
+models/
+!models/.gitkeep
